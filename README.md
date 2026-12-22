@@ -2,6 +2,8 @@
 
 # PhotoFresco for AI agents
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-photofresco-photofresco-agent-802dbae2/badge.svg)](https://www.tensorblock.co/mcp/servers/github-photofresco-photofresco-agent-802dbae2)
+
 Let AI agents edit images in a PhotoFresco window you approve: layers, masks, previews and export.
 
 [![skills.sh](https://skills.sh/b/photofresco/photofresco-agent)](https://skills.sh/photofresco/photofresco-agent)
