@@ -202,4 +202,49 @@ describe('staged writes', () => {
     staged.abort()
     assert.deepEqual(readdirSync(out), [])
   })
+
+  // Windows exFAT has no hard links and reports EISDIR for link() — not EPERM/ENOTSUP/ENOSYS —
+  // so the rename fallback used to be skipped and every export on an exFAT --write folder failed
+  // with write_failed after the bytes and the SHA-256 had already been accepted.
+  const linkless = ['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EISDIR']
+
+  for (const code of linkless) {
+    it(`publishes by rename when link() is refused with ${code}`, () => {
+      const { out } = layout()
+      const grants = new FileGrants([{ path: out, write: true }])
+      const staged = new StagedFile(grants.prepareWrite(join(out, 'exfat.png')), { link: () => { throw errno(code) } })
+      staged.write(Buffer.from('HELLO WORLD'))
+      const written = staged.commit({ sha256: sha('HELLO WORLD'), bytes: 11 })
+      assert.deepEqual(written, { path: join(out, 'exfat.png'), bytes: 11, sha256: sha('HELLO WORLD'), replaced: false })
+      assert.equal(readFileSync(join(out, 'exfat.png'), 'utf8'), 'HELLO WORLD')
+      assert.deepEqual(readdirSync(out), ['exfat.png'], 'no .pf-partial is left behind')
+    })
+  }
+
+  it('refuses to publish over a file that appeared while a linkless publish was renamed', () => {
+    const { out } = layout()
+    const grants = new FileGrants([{ path: out, write: true }])
+    const staged = new StagedFile(grants.prepareWrite(join(out, 'raced.png')), { link: () => { throw errno('EISDIR') } })
+    staged.write(Buffer.from('MINE'))
+    writeFileSync(join(out, 'raced.png'), 'THEIRS')
+    assert.throws(() => staged.commit({ sha256: sha('MINE'), bytes: 4 }), { code: 'file_exists', stage: 'write' })
+    assert.equal(readFileSync(join(out, 'raced.png'), 'utf8'), 'THEIRS', 'the newcomer wins')
+    assert.deepEqual(readdirSync(out), ['raced.png'])
+  })
+
+  it('still fails loudly when link() is refused for a reason that is not a missing hard link', () => {
+    const { out } = layout()
+    const grants = new FileGrants([{ path: out, write: true }])
+    const staged = new StagedFile(grants.prepareWrite(join(out, 'denied.png')), { link: () => { throw errno('EACCES') } })
+    staged.write(Buffer.from('MINE'))
+    assert.throws(() => staged.commit({ sha256: sha('MINE'), bytes: 4 }), { code: 'write_failed', stage: 'write' })
+    assert.deepEqual(readdirSync(out), [], 'nothing was published and the temp file was removed')
+  })
 })
+
+/** @param {string} code */
+function errno(code) {
+  const error = /** @type {NodeJS.ErrnoException} */ (new Error(`${code}: simulated`))
+  error.code = code
+  return error
+}
