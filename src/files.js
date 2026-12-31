@@ -299,12 +299,18 @@ function targetState(target, shown, requested, root) {
  * target appears only on commit() after the length and SHA-256 match.
  */
 export class StagedFile {
-  /** @param {WriteTarget} target */
-  constructor(target) {
+  /**
+   * @param {WriteTarget} target
+   * @param {{ link?: (existing: string, fresh: string) => void }} [options] `link` overrides the
+   *   hard-link publish step (tests simulate filesystems that have none). Defaults to `fs.linkSync`.
+   */
+  constructor(target, options = {}) {
     this.target = target
     this.temp = join(target.dir, `.${target.name}.${randomBytes(6).toString('hex')}.pf-partial`)
     /** @type {number | null} */
     this.fd = null
+    /** @type {(existing: string, fresh: string) => void} */
+    this.link = options.link ?? linkSync
     try {
       this.fd = openSync(this.temp, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | NOFOLLOW, 0o644)
     } catch (error) {
@@ -350,7 +356,7 @@ export class StagedFile {
       // Re-check the name right before publishing: it may have become a link or a file.
       const replaced = targetState(this.target.path, this.target.path, this.target.overwrite, this.target.root)
       if (replaced) renameSync(this.temp, this.target.path)
-      else publishNew(this.temp, this.target.path)
+      else publishNew(this.temp, this.target.path, this.link)
       this.done = true
       syncDir(this.target.dir)
       return { path: this.target.path, bytes: this.bytes, sha256: digest, replaced }
@@ -381,15 +387,20 @@ export class StagedFile {
   }
 }
 
-/** Publish without replacing: a hard link fails if the name exists. @param {string} temp @param {string} target */
-function publishNew(temp, target) {
+/**
+ * Publish without replacing: a hard link fails if the name exists. On file systems with no hard
+ * links (`link()` refused: FAT, exFAT, some network shares), verify the name is still free and
+ * rename instead. Windows exFAT reports EISDIR for `link()`, so that code is accepted too.
+ * @param {string} temp @param {string} target @param {(existing: string, fresh: string) => void} [link]
+ */
+function publishNew(temp, target, link = linkSync) {
   try {
-    linkSync(temp, target)
+    link(temp, target)
   } catch (error) {
     const code = /** @type {NodeJS.ErrnoException} */ (error).code
     if (code === 'EEXIST') throw pathError(`${target} appeared while the export was running; nothing was replaced`, 'file_exists')
-    // File systems without hard links (FAT, some network shares): check, then rename.
-    if (code !== 'EPERM' && code !== 'ENOTSUP' && code !== 'EOPNOTSUPP' && code !== 'ENOSYS') throw error
+    // File systems without hard links (FAT, exFAT, some network shares): check, then rename.
+    if (code !== 'EPERM' && code !== 'ENOTSUP' && code !== 'EOPNOTSUPP' && code !== 'ENOSYS' && code !== 'EISDIR') throw error
     try {
       lstatSync(target)
       throw pathError(`${target} appeared while the export was running; nothing was replaced`, 'file_exists')
